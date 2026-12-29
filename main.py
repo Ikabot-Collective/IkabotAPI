@@ -15,6 +15,8 @@ from fastapi.staticfiles import StaticFiles
 
 import settings
 from apps import __version__
+from apps.challenge.PowCaptchaSolver import PowCaptchaSolver
+from apps.challenge.routes import router as challenge_router
 from apps.decaptcha.routes import router as decaptcha_router
 from apps.home.routes import router as home_router
 from apps.token import supported_user_agents
@@ -168,18 +170,34 @@ def setup_logger():
 async def lifespan(app: FastAPI):
     # Startup
     setup_logger()
-    # The service belongs to this lifespan/event loop. Chromium starts lazily on
-    # the first token and remains available until a failure or shutdown.
+    # Each service belongs to this lifespan/event loop and starts its own
+    # Chromium lazily. Token generation and challenge solving have separate
+    # queues and lifecycles so one cannot block or retire the other.
     token_generator = TokenGenerator(supported_user_agents)
     app.state.token_generator = token_generator
+    app.state.pow_captcha_solver = PowCaptchaSolver()
     logger.info("Ikabot API ready!")
     try:
         yield
     finally:
         logger.info("Ikabot API shutting down")
-        await token_generator.close()
-        del app.state.token_generator
-        await asyncio.to_thread(close_discord_logs)
+        try:
+            results = await asyncio.gather(
+                token_generator.close(),
+                app.state.pow_captcha_solver.close(),
+                return_exceptions=True,
+            )
+            for name, result in zip(
+                ("Token generator", "Challenge solver"), results
+            ):
+                if isinstance(result, Exception):
+                    logger.error(
+                        "%s shutdown failed with %s", name, type(result).__name__
+                    )
+        finally:
+            del app.state.pow_captcha_solver
+            del app.state.token_generator
+            await asyncio.to_thread(close_discord_logs)
 
 
 app = FastAPI(
@@ -207,6 +225,7 @@ app.mount("/static", StaticFiles(directory="apps/templates/static"), name="stati
 app.include_router(home_router)
 app.include_router(token_router)
 app.include_router(decaptcha_router)
+app.include_router(challenge_router)
 
 if __name__ == "__main__":
     uvicorn.run(

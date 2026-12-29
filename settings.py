@@ -19,3 +19,8 @@ PLAYWRIGHT_HEADLESS = os.getenv("PLAYWRIGHT_HEADLESS", "false").lower() == "true
 TOKEN_GENERATION_TIMEOUT_SECONDS = float(os.getenv("TOKEN_GENERATION_TIMEOUT_SECONDS", "120"))
 if not 0 < TOKEN_GENERATION_TIMEOUT_SECONDS < float("inf"):
     raise ValueError("TOKEN_GENERATION_TIMEOUT_SECONDS must be a positive finite number")
+
+# Active deadline in seconds for solving a Gameforge gf-pow-captcha challenge.
+POW_CAPTCHA_TIMEOUT_SECONDS = float(os.getenv("POW_CAPTCHA_TIMEOUT_SECONDS", "90"))
+if not 0 < POW_CAPTCHA_TIMEOUT_SECONDS < float("inf"):
+    raise ValueError("POW_CAPTCHA_TIMEOUT_SECONDS must be a positive finite number")

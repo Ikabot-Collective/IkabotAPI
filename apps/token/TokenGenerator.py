@@ -96,14 +96,15 @@ class _BrowserSession:
             logger.exception("Unable to force-stop the Playwright driver")
 
 
-class TokenGenerator:
-    """Async, serial token generation with one persistent Chromium per app."""
+class BrowserService:
+    """Own one persistent Chromium and serialize operations on it.
 
-    def __init__(self, supported_user_agents: list[str]):
-        self.supported_user_agents = supported_user_agents
-        self.default_locale = "en-GB"
-        self.default_timezone_id = "Europe/London"
-        self.path = Path(__file__).with_name("token.html").resolve().as_uri()
+    Each service has its own queue, browser and failure state, so a slow or
+    broken challenge browser cannot block or retire token generation.
+    """
+
+    def __init__(self, service_name: str):
+        self._service_name = service_name
         self._lock = asyncio.Lock()
         self._shutdown = asyncio.Event()
         self._closed = False
@@ -116,19 +117,15 @@ class TokenGenerator:
         """True after shutdown, or after a failure that needs an API restart."""
         return self._closed
 
-    async def get_token(
-        self,
-        user_agent: str | None = None,
-        locale: str | None = None,
-        timezone_id: str | None = None,
-    ) -> str:
+    async def run_browser_operation(
+        self, operation, timeout_getter, timeout_message: str
+    ):
+        """Run a browser task under this service's lock and lifecycle."""
         if self._closed:
-            raise RuntimeError("Token generator is closed")
+            raise RuntimeError(f"{self._service_name} is closed")
         task = asyncio.create_task(
-            self._serve_token(
-                user_agent or random.choice(self.supported_user_agents),
-                locale or self.default_locale,
-                timezone_id or self.default_timezone_id,
+            self._serve_browser_operation(
+                operation, timeout_getter, timeout_message
             )
         )
         self._requests.add(task)
@@ -138,39 +135,87 @@ class TokenGenerator:
         # or release the lock while its context is still in use.
         return await asyncio.shield(task)
 
-    async def _serve_token(self, user_agent, locale, timezone_id) -> str:
+    async def _serve_browser_operation(
+        self, operation, timeout_getter, timeout_message: str
+    ):
         async with self._lock:
             if self._closed:
-                raise RuntimeError("Token generator is closed")
+                raise RuntimeError(f"{self._service_name} is closed")
             if self._session is None:
                 self._session = _BrowserSession()
             session = self._session
-            generation = asyncio.create_task(
-                self._generate_token(session, user_agent, locale, timezone_id)
-            )
+            generation = asyncio.create_task(operation(session))
             shutdown = asyncio.create_task(self._shutdown.wait())
             try:
                 done, _ = await asyncio.wait(
-                    {generation, shutdown}, timeout=settings.TOKEN_GENERATION_TIMEOUT_SECONDS,
+                    {generation, shutdown}, timeout=timeout_getter(),
                     return_when=asyncio.FIRST_COMPLETED,
                 )
                 if generation in done:
                     return generation.result()
                 if self._closed:
-                    raise RuntimeError("Token generator is closing")
-                raise TimeoutError("Token generation timed out")
+                    raise RuntimeError(f"{self._service_name} is closing")
+                raise TimeoutError(timeout_message)
             except Exception:
                 self._session = None
                 stopped = await session.close()
                 finished = await _settle(generation)
                 if not stopped or not finished:
-                    # Do not accumulate abandoned drivers or overlap generations.
+                    # Do not accumulate abandoned drivers or overlap operations.
                     self._closed = True
-                    logger.error("Token generator could not stop; restart the API")
+                    logger.error(
+                        "%s could not stop; restart the API to restore it",
+                        self._service_name,
+                    )
                 raise
             finally:
                 shutdown.cancel()
                 await asyncio.gather(shutdown, return_exceptions=True)
+
+    async def close(self) -> None:
+        if self._close_task is None:
+            self._closed = True
+            self._shutdown.set()
+            self._close_task = asyncio.create_task(self._close())
+        await asyncio.shield(self._close_task)
+
+    async def _close(self) -> None:
+        # Active operations observe shutdown; queued callers reject under the
+        # same lock, so none can start a browser after application shutdown.
+        if self._requests:
+            await asyncio.gather(*self._requests, return_exceptions=True)
+        if self._session is not None:
+            session, self._session = self._session, None
+            if not await session.close():
+                logger.error("%s did not shut down cleanly", self._service_name)
+
+
+class TokenGenerator(BrowserService):
+    """Async, serial token generation with one persistent Chromium."""
+
+    def __init__(self, supported_user_agents: list[str]):
+        super().__init__("Token generator")
+        self.supported_user_agents = supported_user_agents
+        self.default_locale = "en-GB"
+        self.default_timezone_id = "Europe/London"
+        self.path = Path(__file__).with_name("token.html").resolve().as_uri()
+
+    async def get_token(
+        self,
+        user_agent: str | None = None,
+        locale: str | None = None,
+        timezone_id: str | None = None,
+    ) -> str:
+        return await self.run_browser_operation(
+            lambda session: self._generate_token(
+                session,
+                user_agent or random.choice(self.supported_user_agents),
+                locale or self.default_locale,
+                timezone_id or self.default_timezone_id,
+            ),
+            lambda: settings.TOKEN_GENERATION_TIMEOUT_SECONDS,
+            "Token generation timed out",
+        )
 
     async def _generate_token(self, session, user_agent, locale, timezone_id) -> str:
         browser = await session.get_browser()
@@ -186,20 +231,3 @@ class TokenGenerator:
         finally:
             await context.close()
         return token
-
-    async def close(self) -> None:
-        if self._close_task is None:
-            self._closed = True
-            self._shutdown.set()
-            self._close_task = asyncio.create_task(self._close())
-        await asyncio.shield(self._close_task)
-
-    async def _close(self) -> None:
-        # Active generation observes shutdown; queued callers reject under the
-        # same lock, so none can start a browser after application shutdown.
-        if self._requests:
-            await asyncio.gather(*self._requests, return_exceptions=True)
-        if self._session is not None:
-            session, self._session = self._session, None
-            if not await session.close():
-                logger.error("Playwright did not shut down cleanly")

@@ -242,6 +242,23 @@ async def test_parallel_requests_are_unique_and_leave_no_contexts(token_generato
     assert token_generator._session.browser.contexts == []
 
 
+async def test_token_browser_launch_args_are_unchanged(monkeypatch):
+    module = importlib.import_module("apps.token.TokenGenerator")
+    launch = AsyncMock(return_value=Mock(close=AsyncMock()))
+    playwright = Mock(chromium=Mock(launch=launch))
+    manager = Mock(start=AsyncMock(return_value=playwright))
+    manager.__aexit__ = AsyncMock(return_value=False)
+    monkeypatch.setattr(module, "async_playwright", lambda: manager)
+
+    session = module._BrowserSession()
+    await session.get_browser()
+    launch.assert_awaited_once()
+    args = launch.call_args.kwargs["args"]
+    assert args == ["--no-sandbox", "--disable-setuid-sandbox"]
+    assert "AutomationControlled" not in " ".join(args)
+    await session.close()
+
+
 async def test_late_launch_is_closed_before_replacement(token_generator, monkeypatch):
     module = importlib.import_module("apps.token.TokenGenerator")
     original_playwright = module.async_playwright
