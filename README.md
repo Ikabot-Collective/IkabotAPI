@@ -225,11 +225,12 @@ Options to set it:
 
 ### Token Generation
 
-Blackbox tokens are generated fresh for every request. FastAPI's lifespan owns an async Playwright service,
-injected into `/v1/token`. It starts Chromium on the first token and reuses it, opening and closing a fresh
-browser context (user agent, locale, timezone) for each token. An async lock serves token requests in order,
-one at a time, while other API routes remain available. Docker keeps one Uvicorn worker; adding workers
-would create a separate browser in each process.
+Blackbox tokens are generated fresh for every request. FastAPI's lifespan owns a dedicated async Playwright
+token service, injected into `/v1/token`, independent from the challenge solver's lazy browser and queue.
+It starts Chromium on the first token and reuses it, opening and closing a fresh browser context (user agent,
+locale, timezone) for each token. An async lock serves token requests in order, one at a time, while other
+API routes remain available. Docker keeps one Uvicorn worker; adding workers would create separate browsers
+in each process.
 If a failed token leaves a browser that cannot be stopped, token generation stays unavailable until the
 API restarts, and `/health` returns `503` with `"status": "unhealthy"` so monitors can detect it.
 The container entrypoint waits for Xvfb, then runs Uvicorn under Tini so that
@@ -248,13 +249,15 @@ When omitted, `locale` defaults to `en-GB` and `timezone_id` defaults to `Europe
 
 ### Gameforge Browser Verification
 
-`POST /v1/challenge/pow` solves a `gf-pow-captcha` lobby challenge in the same persistent Chromium
-process used for token generation. Requests are serialized with token generation. The client first
-reads the challenge from `https://challenge.gameforge.com/challenge/<id>` to confirm its type, then
-sends the challenge id, its `https://pow-captcha.gameforge.com/...` script URL, and optional `locale`
-and `timezone_id` (default `en-GB` / `Europe/London`). Gameforge's script runs the proof of work and
-browser checks in a fresh browser context. Challenge IDs and response bodies are not written to API
-responses or logs. The body is:
+`POST /v1/challenge/pow` solves a `gf-pow-captcha` lobby challenge in a separate, lazily started
+Chromium service with its own queue and lifecycle. A slow, timed-out, or broken challenge browser
+therefore does not block token requests or retire the token browser. Token browser launch settings
+remain unchanged; the solver only hides `navigator.webdriver` inside its own challenge context.
+The client first reads the challenge from `https://challenge.gameforge.com/challenge/<id>` to confirm
+its type, then sends the challenge id, its `https://pow-captcha.gameforge.com/...` script URL, and
+optional `locale` and `timezone_id` (default `en-GB` / `Europe/London`). Gameforge's script runs the
+proof of work and browser checks in a fresh browser context. Challenge IDs and response bodies are not
+written to API responses or logs. The body is:
 
 ```json
 {
@@ -266,9 +269,10 @@ responses or logs. The body is:
 ```
 
 A successful solve returns `{"status": "solved"}`. Invalid input returns `400`, a rejected browser
-check returns `502`, a browser-service shutdown/unavailable state returns `503`, and a timeout returns
-`504`. Each solve has a 90-second deadline by default, configurable with
-`POW_CAPTCHA_TIMEOUT_SECONDS`.
+check returns `502`, a challenge browser-service shutdown/unavailable state returns `503`, and a
+timeout returns `504`. Each solve has a 90-second deadline by default, configurable with
+`POW_CAPTCHA_TIMEOUT_SECONDS`. If a failed challenge browser cannot be stopped, only challenge
+solving is marked unavailable until the API restarts; `/v1/token` and `/health` remain available.
 
 | Variable | Default | Description |
 |---|---|---|

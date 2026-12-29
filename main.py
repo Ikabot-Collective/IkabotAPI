@@ -170,21 +170,34 @@ def setup_logger():
 async def lifespan(app: FastAPI):
     # Startup
     setup_logger()
-    # The service belongs to this lifespan/event loop. Chromium starts lazily on
-    # the first token and remains available until a failure or shutdown.
+    # Each service belongs to this lifespan/event loop and starts its own
+    # Chromium lazily. Token generation and challenge solving have separate
+    # queues and lifecycles so one cannot block or retire the other.
     token_generator = TokenGenerator(supported_user_agents)
     app.state.token_generator = token_generator
-    # Challenge solving shares the same persistent Playwright browser.
-    app.state.pow_captcha_solver = PowCaptchaSolver(token_generator)
+    app.state.pow_captcha_solver = PowCaptchaSolver()
     logger.info("Ikabot API ready!")
     try:
         yield
     finally:
         logger.info("Ikabot API shutting down")
-        await token_generator.close()
-        del app.state.pow_captcha_solver
-        del app.state.token_generator
-        await asyncio.to_thread(close_discord_logs)
+        try:
+            results = await asyncio.gather(
+                token_generator.close(),
+                app.state.pow_captcha_solver.close(),
+                return_exceptions=True,
+            )
+            for name, result in zip(
+                ("Token generator", "Challenge solver"), results
+            ):
+                if isinstance(result, Exception):
+                    logger.error(
+                        "%s shutdown failed with %s", name, type(result).__name__
+                    )
+        finally:
+            del app.state.pow_captcha_solver
+            del app.state.token_generator
+            await asyncio.to_thread(close_discord_logs)
 
 
 app = FastAPI(

@@ -5,15 +5,16 @@ browser instrumentation probes in the background. There is no puzzle for the
 user to answer, but the script needs a real browser environment.
 
 The solver loads Gameforge's script in a fresh page and waits for the widget
-to report its verdict through ``postMessage``. It shares the browser service
-owned by :class:`apps.token.TokenGenerator.TokenGenerator` so the API keeps
-one persistent Chromium process.
+to report its verdict through ``postMessage``. It owns an isolated browser
+service by default, with its own queue and lifecycle, so challenge timeouts
+or slowness cannot block or retire token generation.
 """
 
 import logging
 from urllib.parse import urlsplit
 
 import settings
+from apps.token.TokenGenerator import BrowserService
 
 logger = logging.getLogger(__name__)
 
@@ -118,10 +119,21 @@ def validate_challenge_id(challenge_id: str) -> str:
 
 
 class PowCaptchaSolver:
-    """Run a ``gf-pow-captcha`` challenge in the shared Playwright browser."""
+    """Run a ``gf-pow-captcha`` challenge in an isolated browser service."""
 
-    def __init__(self, browser_service):
-        self._browser_service = browser_service
+    def __init__(self, browser_service=None):
+        self._owns_browser_service = browser_service is None
+        self._browser_service = browser_service or BrowserService(
+            "Challenge solver"
+        )
+
+    @property
+    def closed(self) -> bool:
+        return self._browser_service.closed
+
+    async def close(self) -> None:
+        if self._owns_browser_service:
+            await self._browser_service.close()
 
     async def solve(
         self,

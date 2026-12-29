@@ -75,12 +75,18 @@ def test_pow_challenge_route_rejects_invalid_context(
     assert solver.calls == []
 
 
+def test_app_uses_an_isolated_challenge_browser_service(client: TestClient):
+    solver = client.app.state.pow_captcha_solver
+    assert solver._owns_browser_service
+    assert solver._browser_service is not client.app.state.token_generator
+
+
 def test_pow_challenge_route_maps_domain_errors(client: TestClient):
     cases = [
         (InvalidPowCaptchaRequest("Unsupported challenge script URL"), 400),
         (PowCaptchaFailed("Gameforge did not accept the browser check"), 502),
         (TimeoutError("Captcha solving timed out"), 504),
-        (RuntimeError("Token generator is closed"), 503),
+        (RuntimeError("Challenge solver is closed"), 503),
         (RuntimeError("private driver details"), 500),
     ]
     for error, expected_status in cases:
