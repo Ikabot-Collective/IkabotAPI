@@ -16,6 +16,10 @@ Automatically resolve captchas associated with piracy-related actions.
 
 Generate Blackbox tokens for streamlined authentication.
 
+### 4. Gameforge Browser Verification (`gf-pow-captcha`)
+
+Solve Gameforge's proof-of-work and browser instrumentation challenge automatically with Chromium.
+
 ---
 
 ## Accessing the Hosted API
@@ -242,10 +246,35 @@ If even forced driver shutdown cannot finish, token generation rejects further r
 The `/v1/token` route accepts optional `user_agent`, `locale`, and `timezone_id` query parameters.
 When omitted, `locale` defaults to `en-GB` and `timezone_id` defaults to `Europe/London`.
 
+### Gameforge Browser Verification
+
+`POST /v1/challenge/pow` solves a `gf-pow-captcha` lobby challenge in the same persistent Chromium
+process used for token generation. Requests are serialized with token generation. The client first
+reads the challenge from `https://challenge.gameforge.com/challenge/<id>` to confirm its type, then
+sends the challenge id, its `https://pow-captcha.gameforge.com/...` script URL, and optional `locale`
+and `timezone_id` (default `en-GB` / `Europe/London`). Gameforge's script runs the proof of work and
+browser checks in a fresh browser context. Challenge IDs and response bodies are not written to API
+responses or logs. The body is:
+
+```json
+{
+  "challenge_id": "...",
+  "script": "https://pow-captcha.gameforge.com/js/index.js",
+  "locale": "en-GB",
+  "timezone_id": "Europe/London"
+}
+```
+
+A successful solve returns `{"status": "solved"}`. Invalid input returns `400`, a rejected browser
+check returns `502`, a browser-service shutdown/unavailable state returns `503`, and a timeout returns
+`504`. Each solve has a 90-second deadline by default, configurable with
+`POW_CAPTCHA_TIMEOUT_SECONDS`.
+
 | Variable | Default | Description |
 |---|---|---|
 | `PLAYWRIGHT_HEADLESS` | `false` | Run Chromium headless (Docker uses Xvfb when `false`) |
 | `TOKEN_GENERATION_TIMEOUT_SECONDS` | `120` | Active generation timeout in seconds; must be positive and finite. Excludes queue wait and cleanup |
+| `POW_CAPTCHA_TIMEOUT_SECONDS` | `90` | Active deadline in seconds for solving `gf-pow-captcha`; must be positive and finite |
 
 ---
 

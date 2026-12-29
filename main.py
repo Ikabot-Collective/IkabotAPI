@@ -15,6 +15,8 @@ from fastapi.staticfiles import StaticFiles
 
 import settings
 from apps import __version__
+from apps.challenge.PowCaptchaSolver import PowCaptchaSolver
+from apps.challenge.routes import router as challenge_router
 from apps.decaptcha.routes import router as decaptcha_router
 from apps.home.routes import router as home_router
 from apps.token import supported_user_agents
@@ -172,12 +174,15 @@ async def lifespan(app: FastAPI):
     # the first token and remains available until a failure or shutdown.
     token_generator = TokenGenerator(supported_user_agents)
     app.state.token_generator = token_generator
+    # Challenge solving shares the same persistent Playwright browser.
+    app.state.pow_captcha_solver = PowCaptchaSolver(token_generator)
     logger.info("Ikabot API ready!")
     try:
         yield
     finally:
         logger.info("Ikabot API shutting down")
         await token_generator.close()
+        del app.state.pow_captcha_solver
         del app.state.token_generator
         await asyncio.to_thread(close_discord_logs)
 
@@ -207,6 +212,7 @@ app.mount("/static", StaticFiles(directory="apps/templates/static"), name="stati
 app.include_router(home_router)
 app.include_router(token_router)
 app.include_router(decaptcha_router)
+app.include_router(challenge_router)
 
 if __name__ == "__main__":
     uvicorn.run(
